@@ -6,6 +6,7 @@
 <title>Mack Bulldog - 3D Viewer</title>
 <script type="module" src="https://unpkg.com/@google/model-viewer@3.5.0/dist/model-viewer.min.js">
 </script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
 <style>
   html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
   #scene{position:fixed;inset:0;z-index:0}
@@ -38,6 +39,37 @@
     font-size:14px;font-weight:700;letter-spacing:.2px;box-shadow:0 6px 20px rgba(216,31,39,.4)}
   .ar-cta:hover{background:#c01421}
   .ar-cta svg{width:19px;height:19px}
+  .ar-cta[hidden]{display:none}
+  .ar-cta.is-alt{background:#20242b;border:1px solid #3c434f;box-shadow:none}
+  .ar-cta.is-alt:hover{background:#2b313a}
+
+  /* AR fallback panel (desktop QR + unsupported-device messaging) */
+  .arfb{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;
+    background:rgba(0,0,0,.72);backdrop-filter:blur(4px)}
+  .arfb.open{display:flex}
+  .arfb-card{background:#14171c;border:1px solid #3c434f;border-radius:16px;padding:28px 30px;
+    max-width:340px;width:calc(100% - 48px);text-align:center;color:#e7eaf0;position:relative;
+    box-shadow:0 24px 60px rgba(0,0,0,.6)}
+  .arfb-card h3{margin:0 0 8px;font-size:16px;font-weight:700;letter-spacing:.2px;color:#fff}
+  .arfb-card p{margin:0;font-size:13px;line-height:1.55;color:#aeb5c0}
+  .arfb-card p + p{margin-top:10px}
+  .arfb-qr{width:210px;height:210px;margin:18px auto 14px;background:#fff;border-radius:10px;padding:0;box-sizing:border-box;overflow:hidden}
+  .arfb-qrfail{margin:16px 0 0;font-size:13px;color:#aeb5c0}
+  .arfb-badge{display:inline-flex;align-items:center;gap:8px;margin-top:14px;
+    background:rgba(20,23,28,.9);border:1px solid #3c434f;border-radius:20px;
+    padding:7px 14px;font-size:12px;font-weight:600;color:#e7eaf0;letter-spacing:.2px}
+  .arfb-badge svg{width:16px;height:16px;flex:none;color:#c4c9d2}
+  .arfb-qr canvas,.arfb-qr img{width:100%;height:100%;display:block}
+  .arfb-url{margin-top:12px;font-size:11px;color:#7e8794;word-break:break-all;line-height:1.4}
+  .arfb-url a{color:#9aa3b0;text-decoration:underline}
+  .arfb-url a:hover{color:#fff}
+  .arfb-link{display:inline-flex;align-items:center;justify-content:center;margin-top:16px;
+    background:#d81f27;color:#fff;text-decoration:none;padding:11px 18px;border-radius:24px;
+    font-size:13px;font-weight:700}
+  .arfb-link:hover{background:#c01421}
+  .arfb-close{position:absolute;top:10px;right:12px;background:none;border:none;color:#8b939f;
+    font-size:22px;line-height:1;cursor:pointer;padding:4px 8px}
+  .arfb-close:hover{color:#fff}
   .utils{position:fixed;bottom:24px;right:24px;display:flex;gap:8px;z-index:10}
   .ubtn{width:44px;height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer;
     background:rgba(20,23,28,.82);border:1px solid #3c434f;border-radius:11px;backdrop-filter:blur(6px);
@@ -83,6 +115,19 @@
       View Mack in your space
     </button>
   </model-viewer>
+
+  <button id="ar-alt" class="ar-cta is-alt" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="M3 7l9 5 9-5"/><path d="M12 12v10"/></svg>
+    <span id="ar-alt-label">View Mack in your space</span>
+  </button>
+
+  <div class="arfb" id="arfb" role="dialog" aria-modal="true" aria-labelledby="arfb-title">
+    <div class="arfb-card">
+      <button class="arfb-close" id="arfb-close" aria-label="Close">&times;</button>
+      <h3 id="arfb-title"></h3>
+      <div id="arfb-body"></div>
+    </div>
+  </div>
 
 
   <div class="brand"><img src="assets/pinnacle-logo.svg" alt="Logo"></div>
@@ -164,6 +209,96 @@
     mv.addEventListener('error',hide);
     if(mv.loaded || mv.modelIsVisible) hide();
     setTimeout(hide,8000);
+  })();
+
+  // ---- AR availability + graceful fallback for non-AR devices ----
+  (function(){
+    const alt=document.getElementById('ar-alt');
+    const altLabel=document.getElementById('ar-alt-label');
+    const panel=document.getElementById('arfb');
+    const title=document.getElementById('arfb-title');
+    const body=document.getElementById('arfb-body');
+    const closeBtn=document.getElementById('arfb-close');
+    if(!alt||!panel) return;
+
+    const ua=navigator.userAgent;
+    const isAndroid=/Android/i.test(ua);
+    const isIOS=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    const isMobile=isAndroid||isIOS||/Mobi/i.test(ua);
+    const esc=v=>String(v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+    // The QR must point at a URL a phone can actually reach. When this page is
+    // opened from disk or a dev server, location.href is useless off-machine.
+    const AR_URL='https://mack-omega.vercel.app/';
+    function shareUrl(){
+      const h=location.hostname;
+      const reachable=/^https?:$/.test(location.protocol) &&
+        h && h!=='localhost' && h!=='0.0.0.0' && h!=='[::1]' && !/\.local$/i.test(h) &&
+        !/^127\./.test(h) && !/^192\.168\./.test(h) && !/^10\./.test(h) &&
+        !/^172\.(1[6-9]|2\d|3[01])\./.test(h);
+      return reachable ? location.href : AR_URL;
+    }
+    function drawQR(url){
+      const box=document.getElementById('arfb-qr'); if(!box) return;
+      const fail=()=>{ box.outerHTML='<p class="arfb-qrfail">QR code unavailable \u2014 '+
+        'open this link on your phone:</p>'; };
+      if(typeof QRious==='undefined'){ fail(); return; }
+      try{
+        const c=document.createElement('canvas'); box.appendChild(c);
+        // padding = quiet zone; scanners need ~4 modules of white or they won't lock on
+        new QRious({element:c,value:url,size:400,level:'M',padding:32,
+                    background:'#ffffff',foreground:'#000000'});
+      }catch(e){ fail(); }
+    }
+
+    function openPanel(kind){
+      if(kind==='desktop'){
+        const u=shareUrl();
+        title.textContent='View it in AR on your phone';
+        body.innerHTML='<p>Augmented reality needs a phone or tablet camera, so it can’t run in a desktop browser.</p>'+
+          '<div class="arfb-qr" id="arfb-qr"></div>'+
+          '<p>Scan this code to open the bulldog on your phone.</p>'+
+          '<div><span class="arfb-badge">'+
+            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '+
+              'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
+              '<rect x="6.5" y="2" width="11" height="20" rx="2.8"/>'+
+              '<path d="M10.6 4.6h2.8"/><path d="M10.4 19.6h3.2"/></svg>'+
+            'Best on iPhone</span></div>'+
+          '<p class="arfb-url"><a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a></p>';
+        drawQR(u);
+      }else if(kind==='android'){
+        title.textContent='AR needs Google Play Services for AR';
+        body.innerHTML='<p>On Android, AR runs through Google’s ARCore. Install <strong>Google Play Services for AR</strong>, then reload this page.</p>'+
+          '<p>If the button still doesn’t appear, this phone isn’t on Google’s ARCore supported-device list — AR won’t be available on it, but the 3D viewer works fully.</p>'+
+          '<a class="arfb-link" target="_blank" rel="noopener" href="https://play.google.com/store/apps/details?id=com.google.ar.core">Get Google Play Services for AR</a>';
+      }else{
+        title.textContent='AR isn’t available on this device';
+        body.innerHTML='<p>This device or browser doesn’t support augmented reality. You can still spin, zoom and re-finish the bulldog in 3D.</p>';
+      }
+      panel.classList.add('open');
+    }
+    function closePanel(){ panel.classList.remove('open'); }
+
+    function refresh(){
+      if(mv.canActivateAR){ alt.hidden=true; return; }
+      alt.hidden=false;
+      if(!isMobile){ altLabel.textContent='View Mack in your space'; alt.dataset.kind='desktop'; }
+      else if(isAndroid){ altLabel.textContent='Enable AR on this phone'; alt.dataset.kind='android'; }
+      else { altLabel.textContent='AR not available here'; alt.dataset.kind='other'; }
+    }
+
+    alt.addEventListener('click',()=>openPanel(alt.dataset.kind||'other'));
+    closeBtn.addEventListener('click',closePanel);
+    panel.addEventListener('click',e=>{ if(e.target===panel) closePanel(); });
+    document.addEventListener('keydown',e=>{ if(e.key==='Escape') closePanel(); });
+
+    // AR launched but the handoff failed (e.g. ARCore missing / declined)
+    mv.addEventListener('ar-status',e=>{
+      if(e.detail && e.detail.status==='failed'){ alt.hidden=false; openPanel(isAndroid?'android':'other'); }
+    });
+
+    mv.addEventListener('load',refresh);
+    refresh(); setTimeout(refresh,1200); setTimeout(refresh,3000);
   })();
 
 </script>
